@@ -24,3 +24,6 @@ All under `ios/pjsip_connect_flutter/Sources/`:
     (`hasConnectedCallAudio`), because in-app calls are not in `_callsList`.
 - `SipCoreModule/SipCoreModule.mm` + `include/SipCoreModule.h`
   - `activateSession:` re-links every live call to the sound device; new `hasConnectedCallAudio`.
+- `Crm_DismissCallKitUi` (`{callId}`): removes the CallKit banner of a still-ringing incoming call
+  without rejecting the SIP call (`SipConnectCxProvider.dismissCallKitUiKeepingSip`). Used when the
+  app returns to the foreground while a call that was already reported to CallKit is ringing.

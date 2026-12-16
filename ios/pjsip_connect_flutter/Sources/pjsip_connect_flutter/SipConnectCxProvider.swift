@@ -137,6 +137,19 @@ class SipConnectCxProvider : NSObject, CXProviderDelegate {
         _isAudioSessionActivated = true
     }
 
+    /// CRM: remove the system CallKit incoming UI for a still-ringing call WITHOUT touching the SIP
+    /// call (the in-app UI took over). The call is dropped from `_callsList` first so the
+    /// provider-side end report is not turned into a SIP reject/hangup.
+    func dismissCallKitUiKeepingSip(_ callId: Int) -> Bool {
+        guard let idx = _callsList.firstIndex(where: { $0.id == callId }) else { return false }
+        let call = _callsList[idx]
+        if !call.isIncoming || call.connectedSuccessfully || call.answeredByCallKit { return false }
+        _callsList.remove(at: idx)
+        _sipModule.writeLog("CxProvider: dismiss CallKit UI only, keep SIP callId:\(callId) uuid:\(call.uuid)")
+        _cxProvider.reportCall(with: call.uuid, endedAt: nil, reason: .answeredElsewhere)
+        return true
+    }
+
     func manualDeactivateAudioSession() {
         // In-app calls (CallKit skipped) are not in _callsList, so also require that no
         // PJSIP call still has live audio before releasing the audio devices.

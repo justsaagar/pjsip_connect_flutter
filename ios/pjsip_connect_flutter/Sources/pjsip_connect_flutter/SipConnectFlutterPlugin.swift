@@ -63,6 +63,7 @@ let kMethodDvcGetCallKitUUID   = "Dvc_GetCallKitUUID"
 let kMethodDvcEndCallKitCall   = "Dvc_EndCallKitCall"
 let kMethodCrmSetHostForeground = "Crm_SetHostForeground"
 let kMethodCrmActivatePjsipAudio = "Crm_ActivatePjsipAudio"
+let kMethodCrmDismissCallKitUi = "Crm_DismissCallKitUi"
 
 let kMethodDvcGetPlayoutNumber = "Dvc_GetPlayoutDevices"
 let kMethodDvcGetRecordNumber  = "Dvc_GetRecordingDevices"
@@ -237,6 +238,7 @@ public class SipConnectFlutterPlugin: NSObject, FlutterPlugin {
         case kMethodDvcEndCallKitCall  :   handleDvcEndCallKitCall(argsMap!, result:result)
         case kMethodCrmSetHostForeground : handleCrmSetHostForeground(argsMap!, result:result)
         case kMethodCrmActivatePjsipAudio: handleCrmActivatePjsipAudio(result:result)
+        case kMethodCrmDismissCallKitUi : handleCrmDismissCallKitUi(argsMap!, result:result)
           
         case kMethodDvcGetPlayoutNumber:   handleDvcGetPlayoutNumber(argsMap!, result:result)
         case kMethodDvcGetRecordNumber :   handleDvcGetRecordNumber(argsMap!, result:result)
@@ -1016,6 +1018,13 @@ public class SipConnectFlutterPlugin: NSObject, FlutterPlugin {
         } else {
             sendBadArguments(result:result)
         }
+    }
+
+    /// CRM: the in-app UI took over a ringing call; drop the CallKit banner but keep the SIP call.
+    /// Result is true when a banner was removed, false when there was nothing to dismiss.
+    func handleCrmDismissCallKitUi(_ args : ArgsMap, result: @escaping FlutterResult) {
+        guard let callId = args[kArgCallId] as? Int else { sendBadArguments(result:result); return }
+        result(_callKitProvider?.dismissCallKitUiKeepingSip(callId) ?? false)
     }
 
     /// CRM: attach PJSIP audio devices after an in-app answer (no CallKit didActivate).
