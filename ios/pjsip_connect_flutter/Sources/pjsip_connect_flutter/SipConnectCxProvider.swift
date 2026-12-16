@@ -123,15 +123,24 @@ class SipConnectCxProvider : NSObject, CXProviderDelegate {
     
     func manualActivateAudioSession() {
         //Case when enabled PushKit+CallKit, but push notif hasn't received or didActivate hasn't triggered
-        if(!_isAudioSessionActivated && _isEnabledPushKit) {
+        if(!_isAudioSessionActivated) { // CRM in-app call UI in foreground (CallKit skipped)
             _sipModule.writeLog("CxProvider: manually activate audio session")
             _sipModule.activate(AVAudioSession.sharedInstance())
             _isAudioSessionActivated = true
         }
     }
 
+    /// CRM: no CallKit => no didActivate callback. Attach PJSIP audio devices explicitly.
+    func forceActivateInAppAudioSession() {
+        _sipModule.writeLog("CxProvider: force activate in-app phone-tab audio")
+        _sipModule.activate(AVAudioSession.sharedInstance())
+        _isAudioSessionActivated = true
+    }
+
     func manualDeactivateAudioSession() {
-        if(_isAudioSessionActivated && _isEnabledPushKit && _callsList.isEmpty) {
+        // In-app calls (CallKit skipped) are not in _callsList, so also require that no
+        // PJSIP call still has live audio before releasing the audio devices.
+        if(_isAudioSessionActivated && _callsList.isEmpty && !_sipModule.hasConnectedCallAudio()) {
             _sipModule.writeLog("CxProvider: manually deactivate audio session")
             _sipModule.deactivate(AVAudioSession.sharedInstance())
             _isAudioSessionActivated = false

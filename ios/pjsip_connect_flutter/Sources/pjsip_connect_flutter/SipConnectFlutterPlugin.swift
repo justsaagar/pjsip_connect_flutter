@@ -61,6 +61,8 @@ let kMethodDvcGetPushKitToken  = "Dvc_GetPushKitToken"
 let kMethodDvcUpdCallKitDetails = "Dvc_UpdCallKitDetails"
 let kMethodDvcGetCallKitUUID   = "Dvc_GetCallKitUUID"
 let kMethodDvcEndCallKitCall   = "Dvc_EndCallKitCall"
+let kMethodCrmSetHostForeground = "Crm_SetHostForeground"
+let kMethodCrmActivatePjsipAudio = "Crm_ActivatePjsipAudio"
 
 let kMethodDvcGetPlayoutNumber = "Dvc_GetPlayoutDevices"
 let kMethodDvcGetRecordNumber  = "Dvc_GetRecordingDevices"
@@ -233,6 +235,8 @@ public class SipConnectFlutterPlugin: NSObject, FlutterPlugin {
         case kMethodDvcUpdCallKitDetails : handleDvcUpdCallKitDetails(argsMap!, result:result)
         case kMethodDvcGetCallKitUUID  :   handleDvcGetCallKitUUID(argsMap!, result:result)
         case kMethodDvcEndCallKitCall  :   handleDvcEndCallKitCall(argsMap!, result:result)
+        case kMethodCrmSetHostForeground : handleCrmSetHostForeground(argsMap!, result:result)
+        case kMethodCrmActivatePjsipAudio: handleCrmActivatePjsipAudio(result:result)
           
         case kMethodDvcGetPlayoutNumber:   handleDvcGetPlayoutNumber(argsMap!, result:result)
         case kMethodDvcGetRecordNumber :   handleDvcGetRecordNumber(argsMap!, result:result)
@@ -1004,6 +1008,21 @@ public class SipConnectFlutterPlugin: NSObject, FlutterPlugin {
         }
     }
 
+    /// CRM: Flutter reports whether the CRM UI is visible; gates the CallKit banner for incoming SIP.
+    func handleCrmSetHostForeground(_ args : ArgsMap, result: @escaping FlutterResult) {
+        if let foreground = args["foreground"] as? Bool {
+            SipConnectEventHandler.crmHostForegroundForIncomingUi = foreground
+            sendResult(kErrorCodeEOK, result:result)
+        } else {
+            sendBadArguments(result:result)
+        }
+    }
+
+    /// CRM: attach PJSIP audio devices after an in-app answer (no CallKit didActivate).
+    func handleCrmActivatePjsipAudio(result: @escaping FlutterResult) {
+        _callKitProvider?.forceActivateInAppAudioSession()
+        sendResult(kErrorCodeEOK, result:result)
+    }
 
     ////////////////////////////////////////////////////////////////////////////////////////
     //SipConnect Devices methods implementation

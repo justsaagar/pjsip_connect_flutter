@@ -14,6 +14,10 @@ class SipConnectEventHandler : NSObject, SipCoreEventDelegate {
     private var _pushKitDisabled : Bool = true
     private var _ringer : Ringer?
 
+    // CRM: set from Flutter (Crm_SetHostForeground) while the CRM UI is visible.
+    // Default false => CallKit is shown (safe default for cold start / background).
+    public static var crmHostForegroundForIncomingUi: Bool = false
+
     init(withChannel channel:FlutterMethodChannel) {
         self._channel      = channel
     }
@@ -142,7 +146,27 @@ class SipConnectEventHandler : NSObject, SipCoreEventDelegate {
             self._channel.invokeMethod(kOnCallIncoming, arguments: argsMap)
             
             if(self._pushKitDisabled) {
-                self._callKitProvider?.onSipIncoming(callId, withVideo:withVideo, hdrFrom:hdrFrom, hdrTo:hdrTo)
+                // Kill-mode VoIP push already presented CallKit; do not add a second banner.
+                if UserDefaults.standard.bool(forKey: "crm.voipPushCallKitActive") {
+                    return
+                }
+
+                // Drop stale Flutter foreground after UIKit background (release builds lag Dart).
+                if UserDefaults.standard.bool(forKey: "crm.nativeHostInBackground") {
+                    SipConnectEventHandler.crmHostForegroundForIncomingUi = false
+                }
+
+                // In-app incoming UI only when CRM is .active on screen (not inactive/background wake).
+                let sceneForeground = UIApplication.shared.connectedScenes.contains {
+                    $0.activationState == .foregroundActive
+                }
+                let flutterForeground = SipConnectEventHandler.crmHostForegroundForIncomingUi
+                    && !UserDefaults.standard.bool(forKey: "crm.nativeHostInBackground")
+                let appIsActive = UIApplication.shared.applicationState == .active
+                let useInAppIncomingOnly = appIsActive && sceneForeground && flutterForeground
+                if !useInAppIncomingOnly {
+                    self._callKitProvider?.onSipIncoming(callId, withVideo:withVideo, hdrFrom:hdrFrom, hdrTo:hdrTo)
+                }
             }
         }
     }

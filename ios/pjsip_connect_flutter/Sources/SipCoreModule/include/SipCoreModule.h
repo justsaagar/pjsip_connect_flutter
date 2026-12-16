@@ -325,6 +325,7 @@ static const NSInteger kInvalidId = 0;
 - (void)enableCallKit:(BOOL)enable;
 - (void)activateSession:(AVAudioSession* _Nonnull)session;
 - (void)deactivateSession:(AVAudioSession* _Nonnull)session;
+- (BOOL)hasConnectedCallAudio;
 - (BOOL)overrideAudioOutputToSpeaker:(BOOL)on;
 - (BOOL)routeAudioToBluetooth;
 - (BOOL)routeAudioToBuiltIn;

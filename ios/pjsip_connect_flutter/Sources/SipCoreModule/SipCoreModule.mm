@@ -532,7 +532,27 @@ void CoreBuddy::onBuddyState() {
         AudDevManager &adm = _eng->ep->audDevManager();
         adm.setCaptureDev(PJMEDIA_AUD_DEFAULT_CAPTURE_DEV);
         adm.setPlaybackDev(PJMEDIA_AUD_DEFAULT_PLAYBACK_DEV);
+        // Re-link every live call. setNoDev() drops these links, and CallKit
+        // can call that after media is already up — that race is the silent call.
+        for (auto &kv : _eng->calls) {
+            AudioMedia *aud = _eng->activeAudio(kv.second);
+            if (!aud) continue;
+            aud->startTransmit(adm.getPlaybackDevMedia());
+            if (kv.second->muted) {
+                try { adm.getCaptureDevMedia().stopTransmit(*aud); } catch (Error &) {}
+            } else {
+                adm.getCaptureDevMedia().startTransmit(*aud);
+            }
+        }
     } catch (Error &err) { _eng->lastError = err.info(); }
+}
+
+- (BOOL)hasConnectedCallAudio {
+    if (!_eng->initialized) return NO;
+    for (auto &kv : _eng->calls) {
+        if (_eng->activeAudio(kv.second) != nullptr) return YES;
+    }
+    return NO;
 }
 
 - (void)deactivateSession:(AVAudioSession*)session {
