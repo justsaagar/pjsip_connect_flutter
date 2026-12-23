@@ -11,7 +11,8 @@ All under `ios/pjsip_connect_flutter/Sources/`:
 - `pjsip_connect_flutter/SipConnectEventHandler.swift`
   - `public static var crmHostForegroundForIncomingUi` (default `false` = show CallKit).
   - `onCallIncoming`: skip `onSipIncoming` (CallKit) when the scene is `.foregroundActive`,
-    `applicationState == .active`, the Flutter flag is true and `crm.nativeHostInBackground` is false.
+    `applicationState != .background` (active or inactive), the Flutter flag is true and
+    `crm.nativeHostInBackground` is false.
     Never adds a banner when `crm.voipPushCallKitActive` is set (kill-mode VoIP push).
     UserDefaults keys are written by the host `AppDelegate.swift`.
 - `pjsip_connect_flutter/SipConnectFlutterPlugin.swift`

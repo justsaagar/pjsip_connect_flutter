@@ -156,14 +156,16 @@ class SipConnectEventHandler : NSObject, SipCoreEventDelegate {
                     SipConnectEventHandler.crmHostForegroundForIncomingUi = false
                 }
 
-                // In-app incoming UI only when CRM is .active on screen (not inactive/background wake).
+                // In-app incoming UI when the CRM is on screen (active or inactive — incoming
+                // calls often pass through .inactive). Full background uses CallKit only.
                 let sceneForeground = UIApplication.shared.connectedScenes.contains {
                     $0.activationState == .foregroundActive
                 }
                 let flutterForeground = SipConnectEventHandler.crmHostForegroundForIncomingUi
                     && !UserDefaults.standard.bool(forKey: "crm.nativeHostInBackground")
-                let appIsActive = UIApplication.shared.applicationState == .active
-                let useInAppIncomingOnly = appIsActive && sceneForeground && flutterForeground
+                let appState = UIApplication.shared.applicationState
+                let hostUiVisible = appState != .background && sceneForeground
+                let useInAppIncomingOnly = hostUiVisible && flutterForeground
                 if !useInAppIncomingOnly {
                     self._callKitProvider?.onSipIncoming(callId, withVideo:withVideo, hdrFrom:hdrFrom, hdrTo:hdrTo)
                 }
