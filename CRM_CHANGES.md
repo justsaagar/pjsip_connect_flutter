@@ -27,3 +27,16 @@ All under `ios/pjsip_connect_flutter/Sources/`:
 - `Crm_DismissCallKitUi` (`{callId}`): removes the CallKit banner of a still-ringing incoming call
   without rejecting the SIP call (`SipConnectCxProvider.dismissCallKitUiKeepingSip`). Used when the
   app returns to the foreground while a call that was already reported to CallKit is ringing.
+
+SIP account / engine lifecycle (iOS crash from account-slot exhaustion, Android
+hot-restart SIGSEGV):
+
+- `SipCoreModule.mm` / `SipCore.kt`
+  - `accountAdd` reuses an existing account with the same extension+server instead
+    of allocating a new PJSIP slot (`PJSUA_MAX_ACC` is 8).
+  - `accountDelete` and teardown call pjsua2 `shutdown()` (`pjsua_acc_del`) before
+    destroying the wrapper object.
+  - `unInitialize` hangs up calls, deletes buddies, shuts down accounts, then
+    `libDestroy`. Callbacks no-op while shutting down.
+- Android `SipConnectFlutterPlugin.onDetachedFromEngine` no longer destroys the
+  SIP engine (hot restart). Explicit `Module_UnInitialize` still does.

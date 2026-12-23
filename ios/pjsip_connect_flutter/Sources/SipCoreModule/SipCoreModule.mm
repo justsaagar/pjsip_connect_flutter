@@ -75,7 +75,13 @@ struct CoreAccount : public Account {
     Engine *eng;
     int wireId;
     std::string server;
+    std::string extension;
     CoreAccount(Engine *e, int id) : eng(e), wireId(id) {}
+    // pjsua2 Account::~Account does not pjsua_acc_del. shutdown() must run
+    // while the Endpoint is still alive.
+    ~CoreAccount() {
+        try { shutdown(); } catch (...) {}
+    }
     void onRegState(OnRegStateParam &prm) override;
     void onIncomingCall(OnIncomingCallParam &iprm) override;
     void onInstantMessage(OnInstantMessageParam &prm) override;
@@ -128,6 +134,7 @@ struct Engine {
     Endpoint *ep = nullptr;
     __weak id<SipCoreEventDelegate> delegate = nil;
     bool initialized = false;
+    bool shuttingDown = false;
     bool callKitEnabled = false;
     bool tlsAvailable = false;
     std::string lastError;
@@ -186,15 +193,20 @@ struct Engine {
 };
 
 static void emitOn(Engine *eng, void(^block)(SCDelegate)) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     SCDelegate d = eng->delegate;
     if (!d) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ block(d); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (eng->shuttingDown || !eng->initialized) return;
+        block(d);
+    });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 // Account callbacks
 
 void CoreAccount::onRegState(OnRegStateParam &prm) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     bool active = false; long expires = 0;
     try { AccountInfo info = getInfo(); active = info.regIsActive; expires = info.regExpiresSec; }
     catch (Error &) {}
@@ -209,6 +221,7 @@ void CoreAccount::onRegState(OnRegStateParam &prm) {
 }
 
 void CoreAccount::onIncomingCall(OnIncomingCallParam &iprm) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     CoreCall *call = new CoreCall(eng, *this, iprm.callId);
     call->accWireId = wireId;
     call->wireId = iprm.callId + 1;
@@ -255,6 +268,7 @@ void CoreAccount::onInstantMessageStatus(OnInstantMessageStatusParam &prm) {
 // Call callbacks
 
 void CoreCall::onCallState(OnCallStateParam &prm) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     CallInfo ci;
     try { ci = getInfo(); } catch (Error &) { return; }
     NSInteger callId = wireId;
@@ -320,6 +334,7 @@ void CoreCall::onCallState(OnCallStateParam &prm) {
 // 180/183 (an early dialog), which only comes once the far end actually rings —
 // that can be seconds later. 100 Trying is the true "Proceeding".
 void CoreCall::onCallTsxState(OnCallTsxStateParam &prm) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     if (proceedingFired) return;
     CallInfo ci;
     try { ci = getInfo(); } catch (Error &) { return; }
@@ -336,6 +351,7 @@ void CoreCall::onCallTsxState(OnCallTsxStateParam &prm) {
 }
 
 void CoreCall::onCallMediaState(OnCallMediaStateParam &prm) {
+    if (!eng || eng->shuttingDown || !eng->initialized) return;
     CallInfo ci;
     try { ci = getInfo(); } catch (Error &) { return; }
     NSInteger callId = wireId;
@@ -472,20 +488,43 @@ void CoreBuddy::onBuddyState() {
 }
 
 - (int)unInitialize {
-    if (!_eng->initialized) return kErrorCodeEOK;
+    if (!_eng->initialized && !_eng->ep) return kErrorCodeEOK;
+    _eng->shuttingDown = true;
+    _eng->initialized = false;
+    _eng->delegate = nil;
     try {
-        _eng->initialized = false;
-        _eng->calls.clear();
-        _eng->players.clear();
-        _eng->recorders.clear();
+        // Hang up first so worker callbacks are not using Call/Account memory.
+        for (auto &kv : _eng->calls) {
+            try { kv.second->hangup(CallOpParam()); } catch (Error &) {}
+        }
+        // Buddies must be deleted before Account::shutdown().
+        for (auto &kv : _eng->buddies) { delete kv.second; }
         _eng->buddies.clear();
+        // pjsua2 requires shutdown() (pjsua_acc_del) while Endpoint is alive.
+        for (auto &kv : _eng->accounts) {
+            try { kv.second->shutdown(); } catch (Error &) {}
+        }
+        for (auto &kv : _eng->calls) { delete kv.second; }
+        _eng->calls.clear();
+        for (auto &kv : _eng->accounts) { delete kv.second; }
         _eng->accounts.clear();
+        for (auto &kv : _eng->players) { delete kv.second; }
+        _eng->players.clear();
+        for (auto &kv : _eng->recorders) { delete kv.second; }
+        _eng->recorders.clear();
         _eng->callViews.clear();
-        _eng->ep->libDestroy();
-        delete _eng->ep;
-        _eng->ep = nullptr;
+        if (_eng->ep) {
+            _eng->ep->libDestroy();
+            delete _eng->ep;
+            _eng->ep = nullptr;
+        }
+        _eng->shuttingDown = false;
         return kErrorCodeEOK;
-    } catch (Error &err) { _eng->lastError = err.info(); return -1; }
+    } catch (Error &err) {
+        _eng->lastError = err.info();
+        _eng->shuttingDown = false;
+        return -1;
+    }
 }
 
 - (BOOL)isInitialized { return _eng->initialized; }
@@ -737,6 +776,14 @@ static AccountConfig buildAccountConfig(SipCoreAccData *a) {
     } catch (Error &err) { _eng->lastError = err.info(); }
 }
 
+- (void)shutdownAndEraseAccount:(int)accId {
+    auto it = _eng->accounts.find(accId);
+    if (it == _eng->accounts.end()) return;
+    try { it->second->shutdown(); } catch (Error &) {}
+    delete it->second;
+    _eng->accounts.erase(it);
+}
+
 - (int)accountAdd:(SipCoreAccData*)accData {
     GUARD_INIT();
     // PJSIP silently skips registration (no onRegState callback at all) when
@@ -745,9 +792,45 @@ static AccountConfig buildAccountConfig(SipCoreAccData *a) {
         _eng->lastError = "TLS transport is not available in this engine build";
         return -1;
     }
+    const std::string ext = cpp(accData.sipExtension);
+    const std::string server = cpp(accData.sipServer);
+
+    // Reuse the same identity instead of filling PJSUA_MAX_ACC (8) slots.
+    int existingId = -1;
+    CoreAccount *existing = nullptr;
+    for (auto &kv : _eng->accounts) {
+        if (kv.second->extension == ext && kv.second->server == server) {
+            existingId = kv.first;
+            existing = kv.second;
+            break;
+        }
+    }
+    if (existing) {
+        try {
+            existing->modify(buildAccountConfig(accData));
+            [self applyCodecPriorities:accData];
+            existing->setRegistration(true);
+            accData.myAccId = existing->wireId;
+            NSLog(@"[SipCore] reusing SIP account id=%d for %s@%s",
+                  existing->wireId, ext.c_str(), server.c_str());
+            return kErrorCodeEOK;
+        } catch (Error &err) {
+            _eng->lastError = err.info();
+            NSLog(@"[SipCore] reuse failed (%s), recreating account", err.info().c_str());
+            [self shutdownAndEraseAccount:existingId];
+        }
+    }
+
+    // Leave one PJSIP slot free; evict the oldest unused account if full.
+    const size_t kMaxAcc = 8;
+    while (_eng->accounts.size() >= kMaxAcc - 1 && !_eng->accounts.empty()) {
+        [self shutdownAndEraseAccount:_eng->accounts.begin()->first];
+    }
+
     try {
         CoreAccount *acc = new CoreAccount(_eng, _eng->nextAccId);
-        acc->server = cpp(accData.sipServer);
+        acc->server = server;
+        acc->extension = ext;
         acc->create(buildAccountConfig(accData));
         [self applyCodecPriorities:accData];
         _eng->accounts[acc->wireId] = acc;
@@ -788,6 +871,7 @@ static AccountConfig buildAccountConfig(SipCoreAccData *a) {
     GUARD_INIT();
     auto it = _eng->accounts.find(accId);
     if (it == _eng->accounts.end()) { _eng->lastError = "Account not found"; return -1; }
+    try { it->second->shutdown(); } catch (Error &) {}
     delete it->second;
     _eng->accounts.erase(it);
     return kErrorCodeEOK;

@@ -128,6 +128,7 @@ class SipCore(private val appContext: Context) {
   private var logWriter: org.pjsip.pjsua2.LogWriter? = null
   @Volatile var isInitialized: Boolean = false
     private set
+  @Volatile private var isShuttingDown: Boolean = false
   private var lastErrText: String = ""
 
   private var modelListener: ISipModelListener? = null
@@ -178,7 +179,14 @@ class SipCore(private val appContext: Context) {
     }
   }
 
-  private fun onMain(block: () -> Unit) { mainHandler.post(block) }
+  private fun engineAlive(): Boolean = isInitialized && !isShuttingDown
+
+  private fun onMain(block: () -> Unit) {
+    mainHandler.post {
+      if (!engineAlive()) return@post
+      block()
+    }
+  }
 
   fun setModelListener(l: ISipModelListener?) { modelListener = l }
   fun setServiceListener(l: ISipServiceListener?) { serviceListener = l }
@@ -257,14 +265,48 @@ class SipCore(private val appContext: Context) {
   }
 
   fun unInitialize(): Int {
-    if (!isInitialized) return kErrorCodeEOK
+    if (!isInitialized && ep == null) return kErrorCodeEOK
     stopNetworkMonitor()
+    isShuttingDown = true
+    isInitialized = false
     return run {
-      isInitialized = false
+      try {
+      // Hang up first so PJSIP worker callbacks are not using Call/Account
+      // memory that we are about to free (hot restart SIGSEGV).
+      for (call in calls.values.toList()) {
+        try { call.hangup(CallOpParam()) } catch (_: Throwable) {}
+      }
+      // Buddies must be deleted before Account.shutdown().
+      for (buddy in buddies.values.toList()) {
+        try { buddy.delete() } catch (_: Throwable) {}
+      }
+      // pjsua2 Account.delete() does not pjsua_acc_del. shutdown() must run
+      // while the Endpoint is still alive.
+      for (acc in accounts.values.toList()) {
+        try { acc.shutdown() } catch (_: Throwable) {}
+      }
+      for (call in calls.values.toList()) {
+        try { call.delete() } catch (_: Throwable) {}
+      }
+      for (acc in accounts.values.toList()) {
+        try { acc.delete() } catch (_: Throwable) {}
+      }
+      for (player in players.values.toList()) {
+        try { player.delete() } catch (_: Throwable) {}
+      }
+      for (recorder in recorders.values.toList()) {
+        try { recorder.delete() } catch (_: Throwable) {}
+      }
       calls.clear(); players.clear(); recorders.clear(); buddies.clear(); accounts.clear()
-      ep?.libDestroy()
-      ep?.delete()
+      renderers.values.forEach { try { it.releaseSurface() } catch (_: Throwable) {} }
+      renderers.clear()
+      try { ep?.libDestroy() } catch (t: Throwable) { Log.w(TAG, "libDestroy: $t") }
+      try { ep?.delete() } catch (t: Throwable) { Log.w(TAG, "ep.delete: $t") }
       ep = null
+      logWriter = null
+      } finally {
+        isShuttingDown = false
+      }
     }
   }
 
@@ -272,6 +314,7 @@ class SipCore(private val appContext: Context) {
 
   private inner class PjAccount(val wireId: Int, var accData: AccData) : Account() {
     override fun onRegState(prm: OnRegStateParam) {
+      if (!engineAlive()) return
       Log.i(TAG, "onRegState acc:$wireId code:${prm.code} reason:${prm.reason}")
       val info = try { info } catch (t: Throwable) { null }
       val expiration = info?.regExpiresSec ?: 0
@@ -287,6 +330,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onIncomingCall(prm: OnIncomingCallParam) {
+      if (!engineAlive()) return
       val call = PjCall(this, prm.callId)
       call.wireId = prm.callId + 1
       val wholeMsg = try { prm.rdata.wholeMsg } catch (t: Throwable) { "" }
@@ -313,6 +357,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onInstantMessage(prm: OnInstantMessageParam) {
+      if (!engineAlive()) return
       val msgId = nextMsgId++
       onMain {
         serviceListener?.onMessageIncoming(msgId, wireId, prm.fromUri, prm.msgBody)
@@ -321,6 +366,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onInstantMessageStatus(prm: OnInstantMessageStatusParam) {
+      if (!engineAlive()) return
       val msgId = pendingMsgIds.poll() ?: return
       val ok = prm.code / 100 == 2
       onMain { modelListener?.onMessageSentState(msgId, ok, "${prm.code} ${prm.reason}") }
@@ -464,9 +510,40 @@ class SipCore(private val appContext: Context) {
     } catch (t: Throwable) { Log.w(TAG, "codec prio: $t") }
   }
 
+  private fun shutdownAndEraseAccount(accId: Int) {
+    val acc = accounts.remove(accId) ?: return
+    try { acc.shutdown() } catch (_: Throwable) {}
+    try { acc.delete() } catch (_: Throwable) {}
+  }
+
   fun accountAdd(accData: AccData, outId: IdOutArg): Int {
     return try {
       exec {
+        val existing = accounts.values.firstOrNull {
+          it.accData.sipExtension == accData.sipExtension &&
+              it.accData.sipServer == accData.sipServer
+        }
+        if (existing != null) {
+          try {
+            existing.accData = accData
+            existing.modify(buildAccountConfig(accData))
+            applyCodecPriorities(accData)
+            existing.setRegistration(true)
+            outId.value = existing.wireId
+            Log.i(TAG, "reusing SIP account id=${existing.wireId} for ${accData.sipExtension}@${accData.sipServer}")
+            return@exec kErrorCodeEOK
+          } catch (t: Throwable) {
+            Log.w(TAG, "reuse failed ($t), recreating account")
+            shutdownAndEraseAccount(existing.wireId)
+          }
+        }
+
+        // PJSUA_MAX_ACC is 8; leave one slot so a create() cannot abort the process.
+        val kMaxAcc = 8
+        while (accounts.size >= kMaxAcc - 1 && accounts.isNotEmpty()) {
+          shutdownAndEraseAccount(accounts.keys.first())
+        }
+
         val acc = PjAccount(nextAccId, accData)
         acc.create(buildAccountConfig(accData))
         applyCodecPriorities(accData)
@@ -496,6 +573,7 @@ class SipCore(private val appContext: Context) {
 
   fun accountDelete(accId: Int): Int = run {
     val acc = accounts.remove(accId) ?: throw Exception("Account $accId not found")
+    try { acc.shutdown() } catch (_: Throwable) {}
     acc.delete()
   }
 
@@ -527,6 +605,7 @@ class SipCore(private val appContext: Context) {
     fun holdStateValue(): Int = holdState().value
 
     override fun onCallState(prm: OnCallStateParam) {
+      if (!engineAlive()) return
       val ci = try { info } catch (t: Throwable) { return }
       val id = wireId
       when (ci.state) {
@@ -589,6 +668,7 @@ class SipCore(private val appContext: Context) {
     // a 180/183 (an early dialog), which only comes once the far end actually
     // rings — that can be seconds later. 100 Trying is the true "Proceeding".
     override fun onCallTsxState(prm: OnCallTsxStateParam) {
+      if (!engineAlive()) return
       if (proceedingFired) return
       val ci = try { info } catch (t: Throwable) { return }
       if (ci.role != pjsip_role_e.PJSIP_ROLE_UAC) return
@@ -603,6 +683,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onCallMediaState(prm: OnCallMediaStateParam) {
+      if (!engineAlive()) return
       val ci = try { info } catch (t: Throwable) { return }
       val id = wireId
       var holdChanged = false
@@ -635,6 +716,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onDtmfDigit(prm: OnDtmfDigitParam) {
+      if (!engineAlive()) return
       val digit = prm.digit ?: return
       val tone = when (val c = digit.firstOrNull() ?: return) {
         in '0'..'9' -> c - '0'
@@ -646,6 +728,7 @@ class SipCore(private val appContext: Context) {
     }
 
     override fun onCallTransferStatus(prm: OnCallTransferStatusParam) {
+      if (!engineAlive()) return
       val code = prm.statusCode
       onMain { modelListener?.onCallTransferred(wireId, code) }
     }
@@ -790,6 +873,7 @@ class SipCore(private val appContext: Context) {
 
   private inner class PjPlayer(val id: Int, val callId: Int) : AudioMediaPlayer() {
     override fun onEof2() {
+      if (!engineAlive()) return
       players.remove(id)
       onMain { modelListener?.onPlayerState(id, PlayerState.Stopped) }
       workerHandler.post { try { delete() } catch (_: Throwable) {} }
@@ -999,6 +1083,7 @@ class SipCore(private val appContext: Context) {
   private inner class PjBuddy(val subscrId: Int) : Buddy() {
     var created = false
     override fun onBuddyState() {
+      if (!engineAlive()) return
       val note = try { info.presStatus.note } catch (t: Throwable) { "" }
       val state = if (created) SubscrData.SubscrState.Updated else SubscrData.SubscrState.Created
       created = true

@@ -840,7 +840,7 @@ class PjsipConnectFlutter {
   }
 
   /// UnInitialize sipconnect module
-  void unInitialize(ILogsModel? logsModel) async {
+  Future<void> unInitialize(ILogsModel? logsModel) async {
     try {
       await _platform.unInitialize();
       logsModel?.print('PjsipConnect module uninitialized');

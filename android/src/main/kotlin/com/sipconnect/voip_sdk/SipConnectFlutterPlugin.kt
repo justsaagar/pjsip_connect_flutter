@@ -234,9 +234,13 @@ class SipConnectFlutterPlugin: FlutterPlugin,
     _eventListener.unsubscribe(_core)
     _channel.setMethodCallHandler(null)
 
+    // Keep the native SIP engine alive across Flutter hot restart. Destroying
+    // it here races in-flight PJSIP callbacks (SIGSEGV). Explicit
+    // Module_UnInitialize still tears the stack down safely.
     if (_bgService != null) {
-      if(_bgService!!.isDetached()) _bgService?.destroyInternal()
-      else _activity?.unbindService(_serviceConnection)
+      if (!_bgService!!.isDetached()) {
+        try { _activity?.unbindService(_serviceConnection) } catch (_: Exception) {}
+      }
       _bgService = null
     }
   }
